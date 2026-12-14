@@ -26,10 +26,6 @@ def to_jpg(img):
     return cv2.imencode(".jpg", img)[1].tobytes()
 
 
-def norm(s):
-    return " ".join(str(s).lower().split())
-
-
 def run_alerts(case_id, hours):
     """Simulated SMS/push. Closed or verified cases never alert."""
     case = db.get_case(case_id)
@@ -88,20 +84,13 @@ if page == "Register missing child":
             emb = core.embed_img(img)
             existing = db.cases("open")
 
-            # duplicate check 1: same face
+            # duplicate check: same face only (name and age are ignored)
             ranked = core.rank(emb, [(c["id"], c["emb"]) for c in existing])
             face_dup = ranked[0] if ranked and ranked[0][1] >= core.THRESHOLD else None
-
-            # duplicate check 2: same name and age
-            detail_dup = next((c["id"] for c in existing
-                               if norm(c["name"]) == norm(name) and c["age"] == int(age)), None)
 
             if face_dup:
                 st.warning(f"This child is already registered as **Case #{face_dup[0]}** "
                            f"(photo similarity {face_dup[1]:.2f}). No new case was created.")
-            elif detail_dup:
-                st.warning(f"A child with the same name and age is already registered as "
-                           f"**Case #{detail_dup}**. No new case was created.")
             else:
                 cid = db.add_case(name.strip(), int(age), lat, lon, emb, to_jpg(img))
                 st.success(f"Case #{cid} registered.")
@@ -120,7 +109,8 @@ if page == "Register missing child":
 # ---------------------------------------------------------------- SIGHTING
 elif page == "Report sighting":
     st.title("I found a lost child")
-    st.write("Take a photo. No account needed. The same child can be reported by anyone, any number of times.")
+    st.write("Take a photo. No account needed. The same child can be reported "
+             "by anyone, any number of times.")
     cam = st.camera_input("Take a photo")
     up = st.file_uploader("...or upload one", type=["jpg", "jpeg", "png"])
     photo = cam or up
@@ -132,7 +122,8 @@ elif page == "Report sighting":
         img = read_img(photo)
         qc = core.quality(img)
         if not qc["ok"]:
-            st.error(f"Photo not usable: {qc['reason']}. Try again in better light, closer, facing the camera.")
+            st.error(f"Photo not usable: {qc['reason']}. "
+                     "Try again in better light, closer, facing the camera.")
         else:
             emb = core.embed_img(img)
             sid = db.add_sighting(lat, lon, note, emb, to_jpg(img))
@@ -188,7 +179,8 @@ elif page == "Verifier":
     if cands:
         st.error(f"🔔 {len(cands)} possible match(es) found. Please review below.")
     else:
-        st.info("No possible matches waiting. New ones appear here when a sighting matches a registered case.")
+        st.info("No possible matches waiting. New ones appear here when a sighting "
+                "matches a registered case.")
     for m in cands:
         case, sight = db.get_case(m["case_id"]), db.get_sighting(m["sighting_id"])
         st.divider()
