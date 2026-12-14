@@ -1,7 +1,8 @@
+numpy<2
+cython
 streamlit
-insightface
+insightface==0.7.3
 onnxruntime
 opencv-python-headless
-numpy
 pandas
 pillow

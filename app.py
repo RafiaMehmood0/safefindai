@@ -1,14 +1,27 @@
+import os
 import streamlit as st, numpy as np, cv2, pandas as pd
 import core, db
 
 st.set_page_config(page_title="SafeFind", page_icon="🔎")
 db.init_db()
 
+
+@st.cache_resource
+def warm_up():
+    core.model()      # load the face model once
+    return True
+
+
+warm_up()
+
+
 def read_img(f):
     return cv2.imdecode(np.frombuffer(f.getvalue(), np.uint8), cv2.IMREAD_COLOR)
 
+
 def to_jpg(img):
     return cv2.imencode(".jpg", img)[1].tobytes()
+
 
 def run_alerts(case_id, hours):
     """Simulated SMS/push. Closed or verified cases never alert."""
@@ -25,11 +38,15 @@ def run_alerts(case_id, hours):
             n += 1
     return r, n
 
+
 def verifier_password():
+    if os.environ.get("VERIFIER_PW"):
+        return os.environ["VERIFIER_PW"]
     try:
         return st.secrets["VERIFIER_PW"]
     except Exception:
         return "admin123"
+
 
 page = st.sidebar.radio("Menu", ["Register missing child", "Report sighting",
                                  "Alerts (simulated)", "Verifier", "Statistics"])
@@ -61,7 +78,8 @@ if page == "Register missing child":
             found = 0
             for sid, score in ranked[:5]:
                 if score >= core.THRESHOLD:
-                    db.add_match(cid, sid, score); found += 1
+                    db.add_match(cid, sid, score)
+                    found += 1
             st.info(f"Checked {len(sights)} earlier sightings: {found} candidate(s) sent to the verifier.")
             r, n = run_alerts(cid, 0)
             st.info(f"Alert sent to {n} users within {r} km (simulated).")
