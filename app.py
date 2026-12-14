@@ -26,6 +26,10 @@ def to_jpg(img):
     return cv2.imencode(".jpg", img)[1].tobytes()
 
 
+def norm(s):
+    return " ".join(str(s).lower().split())
+
+
 def run_alerts(case_id, hours):
     """Simulated SMS/push. Closed or verified cases never alert."""
     case = db.get_case(case_id)
@@ -53,6 +57,13 @@ def verifier_password():
 
 page = st.sidebar.radio("Menu", ["Register missing child", "Report sighting",
                                  "Alerts (simulated)", "Verifier", "Statistics"])
+
+# ---- verifier notification (shown on every page)
+pending = len(db.matches("candidate"))
+if pending:
+    st.sidebar.error(f"🔔 {pending} possible match(es) waiting for the verifier")
+else:
+    st.sidebar.success("No matches waiting")
 st.sidebar.caption(f"Match threshold: {core.THRESHOLD:.3f}")
 st.sidebar.caption("Demo uses synthetic data and consented photos only.")
 
@@ -65,31 +76,34 @@ if page == "Register missing child":
     lat = c1.number_input("Last seen latitude", value=33.68, format="%.5f")
     lon = c2.number_input("Last seen longitude", value=73.04, format="%.5f")
     photo = st.file_uploader("Clear frontal photo", type=["jpg", "jpeg", "png"])
-    force = st.checkbox("I confirm this is a different child (override duplicate check)")
 
     if photo and st.button("Register case"):
         img = read_img(photo)
         qc = core.quality(img)
-        if not qc["ok"]:
-            st.error(f"Photo rejected: {qc['reason']}. Please upload a clearer frontal photo.")
-        elif not name.strip():
+        if not name.strip():
             st.error("Enter a name.")
+        elif not qc["ok"]:
+            st.error(f"Photo rejected: {qc['reason']}. Please upload a clearer frontal photo.")
         else:
             emb = core.embed_img(img)
+            existing = db.cases("open")
 
-            # ---- duplicate check against all open cases
-            open_cases = db.cases("open")
-            ranked = core.rank(emb, [(c["id"], c["emb"]) for c in open_cases])
-            dup = ranked[0] if ranked and ranked[0][1] >= core.THRESHOLD else None
+            # duplicate check 1: same face
+            ranked = core.rank(emb, [(c["id"], c["emb"]) for c in existing])
+            face_dup = ranked[0] if ranked and ranked[0][1] >= core.THRESHOLD else None
 
-            if dup and not force:
-                st.warning(
-                    f"This child appears to be already registered as **Case #{dup[0]}** "
-                    f"(similarity {dup[1]:.2f}). No new case was created. "
-                    "If this is really a different child, tick the confirmation box "
-                    "above and click Register again.")
+            # duplicate check 2: same name and age
+            detail_dup = next((c["id"] for c in existing
+                               if norm(c["name"]) == norm(name) and c["age"] == int(age)), None)
+
+            if face_dup:
+                st.warning(f"This child is already registered as **Case #{face_dup[0]}** "
+                           f"(photo similarity {face_dup[1]:.2f}). No new case was created.")
+            elif detail_dup:
+                st.warning(f"A child with the same name and age is already registered as "
+                           f"**Case #{detail_dup}**. No new case was created.")
             else:
-                cid = db.add_case(name, int(age), lat, lon, emb, to_jpg(img))
+                cid = db.add_case(name.strip(), int(age), lat, lon, emb, to_jpg(img))
                 st.success(f"Case #{cid} registered.")
                 sights = db.sightings()
                 ranked = core.rank(emb, [(s["id"], s["emb"]) for s in sights])
@@ -99,14 +113,14 @@ if page == "Register missing child":
                         db.add_match(cid, sid, score)
                         found += 1
                 st.info(f"Checked {len(sights)} earlier sighting(s): "
-                        f"{found} candidate(s) sent to the verifier.")
+                        f"{found} possible match(es) sent to the verifier.")
                 r, n = run_alerts(cid, 0)
                 st.info(f"Alert sent to {n} users within {r} km (simulated).")
 
 # ---------------------------------------------------------------- SIGHTING
 elif page == "Report sighting":
     st.title("I found a lost child")
-    st.write("Take a photo. No account needed.")
+    st.write("Take a photo. No account needed. The same child can be reported by anyone, any number of times.")
     cam = st.camera_input("Take a photo")
     up = st.file_uploader("...or upload one", type=["jpg", "jpeg", "png"])
     photo = cam or up
@@ -122,18 +136,24 @@ elif page == "Report sighting":
         else:
             emb = core.embed_img(img)
             sid = db.add_sighting(lat, lon, note, emb, to_jpg(img))
+
+            # compare against all registered open cases
             open_cases = db.cases("open")
             ranked = core.rank(emb, [(c["id"], c["emb"]) for c in open_cases])
             found = 0
             for cid, score in ranked[:5]:
                 if score >= core.THRESHOLD:
-                    db.add_match(cid, sid, score)
+                    db.add_match(cid, sid, score)   # becomes a verifier notification
                     found += 1
-            # Bystander never sees case details (privacy). A verifier reviews it.
-            st.success("Thank you. Your report was sent to a verifier. "
+
+            st.success("Thank you. Your report was received. "
                        "Please stay with the child if it is safe.")
-            st.info(f"{found} possible match(es) were sent to the verifier for review. "
-                    "Details are only visible to verifiers.")
+            if found:
+                st.info(f"A possible match was found and the verifier has been notified "
+                        f"({found} candidate(s)). Details are only visible to verifiers.")
+            else:
+                st.info("No registered case matches this child right now. "
+                        "Your report is saved and will be checked against future cases.")
 
 # ---------------------------------------------------------------- ALERTS
 elif page == "Alerts (simulated)":
@@ -165,15 +185,16 @@ elif page == "Verifier":
     if st.text_input("Password", type="password") != verifier_password():
         st.stop()
     cands = db.matches("candidate")
-    st.write(f"{len(cands)} candidate match(es) awaiting review. Only you can mark a child as found.")
-    if not cands:
-        st.info("No candidates yet. Register a case, then report a sighting of the same person "
-                "with a different clear photo. If the app restarted, the data was reset.")
+    if cands:
+        st.error(f"🔔 {len(cands)} possible match(es) found. Please review below.")
+    else:
+        st.info("No possible matches waiting. New ones appear here when a sighting matches a registered case.")
     for m in cands:
         case, sight = db.get_case(m["case_id"]), db.get_sighting(m["sighting_id"])
         st.divider()
-        st.write(f"**Case #{case['id']} {case['name']}** vs **Sighting #{sight['id']}**, "
-                 f"similarity {m['score']:.3f} (threshold {core.THRESHOLD:.3f})")
+        st.write(f"**Case #{case['id']} {case['name']}** (age {case['age']}) vs "
+                 f"**Sighting #{sight['id']}**, similarity {m['score']:.3f} "
+                 f"(threshold {core.THRESHOLD:.3f})")
         a, b = st.columns(2)
         a.image(case["photo"], caption="Registered case")
         b.image(sight["photo"], caption=f"Sighting ({sight['note'] or 'no note'})")
