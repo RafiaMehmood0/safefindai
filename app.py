@@ -1,5 +1,8 @@
 import os
-import streamlit as st, numpy as np, cv2, pandas as pd
+import streamlit as st, numpy as np, cv2
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import core, db
 
 st.set_page_config(page_title="SafeFind", page_icon="🔎")
@@ -8,7 +11,7 @@ db.init_db()
 
 @st.cache_resource
 def warm_up():
-    core.model()      # load the face model once
+    core.model()
     return True
 
 
@@ -80,7 +83,7 @@ if page == "Register missing child":
                 if score >= core.THRESHOLD:
                     db.add_match(cid, sid, score)
                     found += 1
-            st.info(f"Checked {len(sights)} earlier sightings: {found} candidate(s) sent to the verifier.")
+            st.info(f"Checked {len(sights)} earlier sighting(s): {found} candidate(s) sent to the verifier.")
             r, n = run_alerts(cid, 0)
             st.info(f"Alert sent to {n} users within {r} km (simulated).")
 
@@ -105,11 +108,16 @@ elif page == "Report sighting":
             sid = db.add_sighting(lat, lon, note, emb, to_jpg(img))
             open_cases = db.cases("open")
             ranked = core.rank(emb, [(c["id"], c["emb"]) for c in open_cases])
+            found = 0
             for cid, score in ranked[:5]:
                 if score >= core.THRESHOLD:
                     db.add_match(cid, sid, score)
+                    found += 1
             # Bystander never sees case details (privacy). A verifier reviews it.
-            st.success("Thank you. Your report was sent to a verifier. Please stay with the child if it is safe.")
+            st.success("Thank you. Your report was sent to a verifier. "
+                       "Please stay with the child if it is safe.")
+            st.info(f"{found} possible match(es) were sent to the verifier for review. "
+                    "Details are only visible to verifiers.")
 
 # ---------------------------------------------------------------- ALERTS
 elif page == "Alerts (simulated)":
@@ -125,22 +133,31 @@ elif page == "Alerts (simulated)":
         if st.button("Send alerts for this time"):
             r, n = run_alerts(opts[choice], hours)
             st.success(f"Alerted {n} users within {r} km.")
-    st.subheader("Alert log")
+    st.subheader("Alert log (latest 50)")
     rows = db.alerts()
     if rows:
-        st.dataframe(pd.DataFrame([dict(r) for r in rows])[["case_id", "user_id", "radius", "message"]])
+        lines = [f"case {r['case_id']} | user {r['user_id']} | {r['radius']} km | {r['message']}"
+                 for r in rows[:50]]
+        st.text("\n".join(lines))
+    else:
+        st.write("No alerts yet.")
 
 # ---------------------------------------------------------------- VERIFIER
 elif page == "Verifier":
     st.title("Verifier dashboard")
+    st.caption("Enter the verifier password you set in Secrets (VERIFIER_PW).")
     if st.text_input("Password", type="password") != verifier_password():
         st.stop()
     cands = db.matches("candidate")
     st.write(f"{len(cands)} candidate match(es) awaiting review. Only you can mark a child as found.")
+    if not cands:
+        st.info("No candidates yet. Register a case, then report a sighting of the same person "
+                "with a different clear photo. If the app restarted, the data was reset.")
     for m in cands:
         case, sight = db.get_case(m["case_id"]), db.get_sighting(m["sighting_id"])
         st.divider()
-        st.write(f"**Case #{case['id']} {case['name']}** vs **Sighting #{sight['id']}**, similarity {m['score']:.3f}")
+        st.write(f"**Case #{case['id']} {case['name']}** vs **Sighting #{sight['id']}**, "
+                 f"similarity {m['score']:.3f} (threshold {core.THRESHOLD:.3f})")
         a, b = st.columns(2)
         a.image(case["photo"], caption="Registered case")
         b.image(sight["photo"], caption=f"Sighting ({sight['note'] or 'no note'})")
@@ -161,9 +178,16 @@ elif page == "Statistics":
         "Open cases": sum(c["status"] == "open" for c in allc),
         "Verified found": sum(c["status"] == "verified_found" for c in allc),
         "Sightings": len(db.sightings()),
-        "Candidate matches": len(db.matches("candidate")),
+        "Candidates": len(db.matches("candidate")),
         "Confirmed": len(db.matches("confirmed")),
         "Rejected": len(db.matches("rejected")),
     }
-    st.bar_chart(pd.Series(data))
-    st.table(pd.Series(data, name="count"))
+    cols = st.columns(3)
+    for i, (k, v) in enumerate(data.items()):
+        cols[i % 3].metric(k, v)
+    fig, ax = plt.subplots(figsize=(7, 3.5))
+    ax.bar(list(data.keys()), list(data.values()))
+    ax.set_ylabel("count")
+    plt.xticks(rotation=30, ha="right")
+    plt.tight_layout()
+    st.pyplot(fig)
