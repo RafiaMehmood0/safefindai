@@ -65,6 +65,8 @@ if page == "Register missing child":
     lat = c1.number_input("Last seen latitude", value=33.68, format="%.5f")
     lon = c2.number_input("Last seen longitude", value=73.04, format="%.5f")
     photo = st.file_uploader("Clear frontal photo", type=["jpg", "jpeg", "png"])
+    force = st.checkbox("I confirm this is a different child (override duplicate check)")
+
     if photo and st.button("Register case"):
         img = read_img(photo)
         qc = core.quality(img)
@@ -74,18 +76,32 @@ if page == "Register missing child":
             st.error("Enter a name.")
         else:
             emb = core.embed_img(img)
-            cid = db.add_case(name, int(age), lat, lon, emb, to_jpg(img))
-            st.success(f"Case #{cid} registered.")
-            sights = db.sightings()
-            ranked = core.rank(emb, [(s["id"], s["emb"]) for s in sights])
-            found = 0
-            for sid, score in ranked[:5]:
-                if score >= core.THRESHOLD:
-                    db.add_match(cid, sid, score)
-                    found += 1
-            st.info(f"Checked {len(sights)} earlier sighting(s): {found} candidate(s) sent to the verifier.")
-            r, n = run_alerts(cid, 0)
-            st.info(f"Alert sent to {n} users within {r} km (simulated).")
+
+            # ---- duplicate check against all open cases
+            open_cases = db.cases("open")
+            ranked = core.rank(emb, [(c["id"], c["emb"]) for c in open_cases])
+            dup = ranked[0] if ranked and ranked[0][1] >= core.THRESHOLD else None
+
+            if dup and not force:
+                st.warning(
+                    f"This child appears to be already registered as **Case #{dup[0]}** "
+                    f"(similarity {dup[1]:.2f}). No new case was created. "
+                    "If this is really a different child, tick the confirmation box "
+                    "above and click Register again.")
+            else:
+                cid = db.add_case(name, int(age), lat, lon, emb, to_jpg(img))
+                st.success(f"Case #{cid} registered.")
+                sights = db.sightings()
+                ranked = core.rank(emb, [(s["id"], s["emb"]) for s in sights])
+                found = 0
+                for sid, score in ranked[:5]:
+                    if score >= core.THRESHOLD:
+                        db.add_match(cid, sid, score)
+                        found += 1
+                st.info(f"Checked {len(sights)} earlier sighting(s): "
+                        f"{found} candidate(s) sent to the verifier.")
+                r, n = run_alerts(cid, 0)
+                st.info(f"Alert sent to {n} users within {r} km (simulated).")
 
 # ---------------------------------------------------------------- SIGHTING
 elif page == "Report sighting":
@@ -145,7 +161,7 @@ elif page == "Alerts (simulated)":
 # ---------------------------------------------------------------- VERIFIER
 elif page == "Verifier":
     st.title("Verifier dashboard")
-    st.caption("Enter the verifier password you set in Secrets (VERIFIER_PW).")
+    st.caption("Default password is admin123 unless you set VERIFIER_PW in Secrets.")
     if st.text_input("Password", type="password") != verifier_password():
         st.stop()
     cands = db.matches("candidate")
