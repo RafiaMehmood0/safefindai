@@ -5,7 +5,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import core, db
 
-st.set_page_config(page_title="SafeFind", page_icon="🔎")
+st.set_page_config(page_title="SafeFind", page_icon="🔎", layout="wide")
 db.init_db()
 
 
@@ -128,7 +128,6 @@ elif page == "Report sighting":
             emb = core.embed_img(img)
             sid = db.add_sighting(lat, lon, note, emb, to_jpg(img))
 
-            # compare against all registered open cases
             open_cases = db.cases("open")
             ranked = core.rank(emb, [(c["id"], c["emb"]) for c in open_cases])
             found = 0
@@ -173,50 +172,147 @@ elif page == "Alerts (simulated)":
 elif page == "Verifier":
     st.title("Verifier dashboard")
     st.caption("Default password is admin123 unless you set VERIFIER_PW in Secrets.")
-    if st.text_input("Password", type="password") != verifier_password():
+    if st.text_input("Password", type="password", key="vpw") != verifier_password():
         st.stop()
-    cands = db.matches("candidate")
-    if cands:
-        st.error(f"🔔 {len(cands)} possible match(es) found. Please review below.")
+
+    if pending:
+        st.error(f"🔔 {pending} possible match(es) waiting for review.")
+
+    STATUS_LABEL = {"open": "🟡 Open", "verified_found": "🟢 Verified found"}
+    MATCH_LABEL = {"candidate": "⏳ Pending review", "confirmed": "✅ Confirmed",
+                   "rejected": "❌ Rejected", "closed": "⚪ Closed (case already found)"}
+
+    # every case with its matches
+    data = [(c, db.matches_for_case(c["id"])) for c in db.cases()]
+
+    def is_pending(ms):
+        return any(m["status"] == "candidate" for m in ms)
+
+    n_all = len(data)
+    n_review = sum(1 for c, ms in data if is_pending(ms))
+    n_matched = sum(1 for c, ms in data if len(ms) > 0)
+    n_nomatch = sum(1 for c, ms in data if len(ms) == 0)
+    n_found = sum(1 for c, ms in data if c["status"] == "verified_found")
+
+    FILTERS = {
+        f"All cases ({n_all})": lambda c, ms: True,
+        f"Matched, needs review ({n_review})": lambda c, ms: is_pending(ms),
+        f"Matched, any status ({n_matched})": lambda c, ms: len(ms) > 0,
+        f"No match yet ({n_nomatch})": lambda c, ms: len(ms) == 0,
+        f"Verified found ({n_found})": lambda c, ms: c["status"] == "verified_found",
+    }
+    filt = st.radio("Filter the case log", list(FILTERS), horizontal=True)
+    shown = [(c, ms) for c, ms in data if FILTERS[filt](c, ms)]
+
+    # ------------------------------------------------ CASE LOG
+    st.subheader("Case log")
+    if not data:
+        st.info("No cases registered yet.")
+    elif not shown:
+        st.info("No cases match this filter.")
     else:
-        st.info("No possible matches waiting. New ones appear here when a sighting "
-                "matches a registered case.")
-    for m in cands:
-        case, sight = db.get_case(m["case_id"]), db.get_sighting(m["sighting_id"])
+        h = st.columns([1, 1, 3, 2, 3, 1])
+        for col, title in zip(h, ["Photo", "Case", "Name (age)", "Status", "Sightings", ""]):
+            col.markdown(f"**{title}**")
+        for c, ms in shown:
+            row = st.columns([1, 1, 3, 2, 3, 1])
+            row[0].image(c["photo"], width=60)
+            row[1].write(f"#{c['id']}")
+            row[2].write(f"{c['name']} ({c['age']})")
+            row[3].write(STATUS_LABEL.get(c["status"], c["status"]))
+            if not ms:
+                row[4].write("No match")
+            else:
+                npend = sum(1 for m in ms if m["status"] == "candidate")
+                row[4].write(f"{len(ms)} matched" + (f", **{npend} to review**" if npend else ""))
+            if row[5].button("Review", key=f"sel{c['id']}"):
+                st.session_state["sel_case"] = c["id"]
+
+    # ------------------------------------------------ CASE DETAILS + ACTIONS
+    sel = st.session_state.get("sel_case")
+    case = db.get_case(sel) if sel else None
+    if case is not None:
+        ms = db.matches_for_case(case["id"])
         st.divider()
-        st.write(f"**Case #{case['id']} {case['name']}** (age {case['age']}) vs "
-                 f"**Sighting #{sight['id']}**, similarity {m['score']:.3f} "
-                 f"(threshold {core.THRESHOLD:.3f})")
-        a, b = st.columns(2)
-        a.image(case["photo"], caption="Registered case")
-        b.image(sight["photo"], caption=f"Sighting ({sight['note'] or 'no note'})")
-        x, y = st.columns(2)
-        if x.button("Confirm: Verified Found", key=f"c{m['id']}"):
-            db.set_match(m["id"], "confirmed")
-            db.set_case_status(case["id"], "verified_found")   # alerts stop here
+        st.subheader(f"Case #{case['id']}: {case['name']} (age {case['age']})")
+        left, right = st.columns([1, 3])
+        left.image(case["photo"], caption="Registered photo", width=200)
+        right.write(f"Status: **{STATUS_LABEL.get(case['status'], case['status'])}**")
+        right.write(f"Last seen: {case['lat']:.4f}, {case['lon']:.4f}")
+        right.write(f"Sightings matched: {len(ms)}")
+        if not ms:
+            right.info("No sighting has matched this case yet. Nothing to review.")
+        if right.button("Close details"):
+            st.session_state["sel_case"] = None
             st.rerun()
-        if y.button("Reject", key=f"r{m['id']}"):
-            db.set_match(m["id"], "rejected")
+
+        for m in ms:
+            s = db.get_sighting(m["sighting_id"])
+            if s is None:
+                continue
+            st.markdown("---")
+            a, b = st.columns([1, 3])
+            a.image(s["photo"], caption=f"Sighting #{s['id']}", width=200)
+            b.write(f"Similarity **{m['score']:.3f}** (threshold {core.THRESHOLD:.3f})")
+            b.write(f"Note: {s['note'] or 'none'}")
+            b.write(MATCH_LABEL.get(m["status"], m["status"]))
+            if m["status"] == "candidate" and case["status"] == "open":
+                x, y = b.columns(2)
+                if x.button("Confirm: Found", key=f"c{m['id']}"):
+                    db.set_match(m["id"], "confirmed")
+                    db.close_other_pending(case["id"], m["id"])
+                    db.set_case_status(case["id"], "verified_found")   # alerts stop here
+                    st.rerun()
+                if y.button("Reject", key=f"r{m['id']}"):
+                    db.set_match(m["id"], "rejected")
+                    st.rerun()
+    elif sel:
+        st.session_state["sel_case"] = None
+
+    st.divider()
+    with st.expander("Danger zone: clear all data"):
+        st.write("Deletes every case, sighting, match and alert. Use this to start a clean demo.")
+        sure = st.checkbox("I understand this cannot be undone", key="sure_reset")
+        if st.button("Clear all data") and sure:
+            db.reset_all()
+            st.session_state["sel_case"] = None
+            st.success("All data cleared.")
             st.rerun()
 
 # ---------------------------------------------------------------- STATS
 elif page == "Statistics":
     st.title("Statistics")
     allc = db.cases()
-    data = {
-        "Open cases": sum(c["status"] == "open" for c in allc),
-        "Verified found": sum(c["status"] == "verified_found" for c in allc),
-        "Sightings": len(db.sightings()),
-        "Candidates": len(db.matches("candidate")),
-        "Confirmed": len(db.matches("confirmed")),
-        "Rejected": len(db.matches("rejected")),
-    }
+    n_open = sum(c["status"] == "open" for c in allc)
+    n_found = sum(c["status"] == "verified_found" for c in allc)
+    n_sight = len(db.sightings())
+    n_pend = len(db.matches("candidate"))
+    n_conf = len(db.matches("confirmed"))
+    n_rej = len(db.matches("rejected"))
+
+    st.subheader("Current status")
+    a, b = st.columns(2)
+    a.metric("Open cases", n_open)
+    b.metric("Matches waiting for verifier", n_pend)
+
+    st.subheader("All-time totals (since last reset)")
     cols = st.columns(3)
-    for i, (k, v) in enumerate(data.items()):
-        cols[i % 3].metric(k, v)
-    fig, ax = plt.subplots(figsize=(7, 3.5))
-    ax.bar(list(data.keys()), list(data.values()))
-    ax.set_ylabel("count")
-    plt.xticks(rotation=30, ha="right")
-    plt.tight_layout()
-    st.pyplot(fig)
+    cols[0].metric("Cases registered", len(allc))
+    cols[1].metric("Verified found", n_found)
+    cols[2].metric("Sightings reported", n_sight)
+    cols = st.columns(2)
+    cols[0].metric("Matches confirmed", n_conf)
+    cols[1].metric("Matches rejected", n_rej)
+
+    if len(allc) + n_sight == 0:
+        st.info("No data yet.")
+    else:
+        d = {"Open": n_open, "Found": n_found, "Sightings": n_sight,
+             "Pending": n_pend, "Confirmed": n_conf, "Rejected": n_rej}
+        fig, ax = plt.subplots(figsize=(7, 3.5))
+        ax.bar(list(d.keys()), list(d.values()))
+        ax.set_ylabel("count")
+        plt.tight_layout()
+        st.pyplot(fig)
+    st.caption("Totals count everything recorded since the app started or was last cleared. "
+               "Use Verifier, Danger zone, Clear all data to reset them.")
